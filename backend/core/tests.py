@@ -20,7 +20,7 @@ from PIL import Image
 from rest_framework.test import APIClient
 
 from core.media_security import sign_media_access
-from core.models import Circle, CircleMembership, CircleMessage, Tag, TagMedia, TagUnlock
+from core.models import AuditLog, Circle, CircleMembership, CircleMessage, Tag, TagMedia, TagUnlock
 
 
 def _make_png_bytes(width: int = 8, height: int = 8) -> bytes:
@@ -564,3 +564,190 @@ class FunctionalBugRegressionTests(TestCase):
         zero_res = self.client.get("/admin/operations/logs/?limit=-5")
         self.assertEqual(zero_res.status_code, 200)
         self.assertEqual(zero_res.context["line_limit"], 1)
+
+
+class PostGISPerfAndOpsTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.creator = User.objects.create_user(
+            username="creator",
+            email="creator@private.example",
+            password="StrongPassword!2026",
+            is_staff=True,
+        )
+        self.viewer = User.objects.create_user(
+            username="viewer",
+            email="viewer@private.example",
+            password="StrongPassword!2026",
+        )
+        self.circle = Circle.objects.create(name="Spatial Circle", created_by=self.creator)
+        CircleMembership.objects.create(
+            circle=self.circle, user=self.creator, role=CircleMembership.Role.ADMIN
+        )
+        CircleMembership.objects.create(
+            circle=self.circle, user=self.viewer, role=CircleMembership.Role.MEMBER
+        )
+
+    def test_tag_location_pointfield_sync_and_postgis_dwithin(self):
+        near_hidden = Tag.objects.create(
+            creator=self.creator,
+            title="Near Hidden",
+            latitude=40.7128,
+            longitude=-74.0060,
+            unlock_radius_meters=100,
+            visibility=Tag.Visibility.HIDDEN,
+            story_text="close",
+        )
+        near_hidden.circles.add(self.circle)
+        self.assertAlmostEqual(near_hidden.location.x, -74.0060, places=5)
+        self.assertAlmostEqual(near_hidden.location.y, 40.7128, places=5)
+
+        # Updating lat/lon keeps PostGIS PointField synced
+        near_hidden.latitude = 40.7130
+        near_hidden.save()
+        near_hidden.refresh_from_db()
+        self.assertAlmostEqual(near_hidden.location.y, 40.7130, places=5)
+
+        far_hidden = Tag.objects.create(
+            creator=self.creator,
+            title="Far Hidden",
+            latitude=40.8000,
+            longitude=-74.0060,
+            unlock_radius_meters=100,
+            visibility=Tag.Visibility.HIDDEN,
+            story_text="far",
+        )
+        far_hidden.circles.add(self.circle)
+
+        self.client.force_authenticate(user=self.viewer)
+        # Viewer ~50m from near_hidden (within 150m reveal radius), ~9.7km from far_hidden
+        res = self.client.get("/api/tags/?lat=40.7134&lng=-74.0060")
+        self.assertEqual(res.status_code, 200)
+        titles = [t["title"] for t in res.data]
+        self.assertIn("Near Hidden", titles)
+        self.assertNotIn("Far Hidden", titles)
+        self.assertIsNotNone(res.data[0]["distance_meters"])
+        self.assertLess(res.data[0]["distance_meters"], 100.0)
+
+    def test_nested_user_brief_hides_private_fields_while_me_includes_them(self):
+        tag = Tag.objects.create(
+            creator=self.creator,
+            title="Privacy Check",
+            latitude=40.7128,
+            longitude=-74.0060,
+            story_text="hello",
+        )
+        tag.circles.add(self.circle)
+        CircleMessage.objects.create(
+            circle=self.circle, sender=self.creator, tag=tag, text="hi"
+        )
+
+        self.client.force_authenticate(user=self.viewer)
+        me_res = self.client.get("/api/auth/me/")
+        self.assertEqual(me_res.status_code, 200)
+        self.assertEqual(me_res.data["email"], "viewer@private.example")
+        self.assertIn("storage_used_mb", me_res.data)
+        self.assertIn("storage_quota_mb", me_res.data)
+
+        tags_res = self.client.get("/api/tags/")
+        creator_payload = tags_res.data[0]["creator"]
+        self.assertNotIn("email", creator_payload)
+        self.assertNotIn("storage_used_mb", creator_payload)
+        self.assertNotIn("storage_quota_mb", creator_payload)
+
+        msgs_res = self.client.get(f"/api/circles/{self.circle.id}/messages/")
+        sender_payload = msgs_res.data[0]["sender"]
+        self.assertNotIn("email", sender_payload)
+        self.assertNotIn("storage_used_mb", sender_payload)
+
+    def test_constant_query_counts_for_tags_circles_messages_and_storage_dashboard(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        def add_batch(start: int, count: int):
+            for i in range(start, start + count):
+                t = Tag.objects.create(
+                    creator=self.creator,
+                    title=f"Tag {i}",
+                    latitude=40.7128 + i * 0.0001,
+                    longitude=-74.0060,
+                    story_text=f"Story {i}",
+                )
+                t.circles.add(self.circle)
+                CircleMessage.objects.create(
+                    circle=self.circle, sender=self.creator, tag=t, text=f"Msg {i}"
+                )
+
+        add_batch(0, 2)
+        self.client.force_authenticate(user=self.viewer)
+
+        with CaptureQueriesContext(connection) as q_tags_small:
+            self.assertEqual(self.client.get("/api/tags/?lat=40.7128&lng=-74.0060").status_code, 200)
+        with CaptureQueriesContext(connection) as q_msgs_small:
+            self.assertEqual(
+                self.client.get(f"/api/circles/{self.circle.id}/messages/").status_code, 200
+            )
+
+        # Add 15 more tags & messages; query counts MUST stay identical (no N+1!)
+        add_batch(2, 15)
+
+        with CaptureQueriesContext(connection) as q_tags_large:
+            self.assertEqual(self.client.get("/api/tags/?lat=40.7128&lng=-74.0060").status_code, 200)
+        with CaptureQueriesContext(connection) as q_msgs_large:
+            self.assertEqual(
+                self.client.get(f"/api/circles/{self.circle.id}/messages/").status_code, 200
+            )
+
+        self.assertEqual(len(q_tags_small), len(q_tags_large))
+        self.assertEqual(len(q_msgs_small), len(q_msgs_large))
+
+        # Storage dashboard also runs in constant queries as user count grows
+        staff_client = APIClient()
+        staff_client.force_login(self.creator)
+        with CaptureQueriesContext(connection) as q_storage_small:
+            self.assertEqual(staff_client.get("/admin/operations/storage/").status_code, 200)
+
+        for i in range(8):
+            User.objects.create_user(username=f"extra_user_{i}", password="StrongPassword!2026")
+
+        with CaptureQueriesContext(connection) as q_storage_large:
+            self.assertEqual(staff_client.get("/admin/operations/storage/").status_code, 200)
+
+        self.assertEqual(len(q_storage_small), len(q_storage_large))
+
+    def test_postgres_audit_log_records_events_and_supports_admin_filter_and_clear(self):
+        AuditLog.objects.all().delete()
+        tag = Tag.objects.create(
+            creator=self.creator,
+            title="Audit Target",
+            latitude=40.7128,
+            longitude=-74.0060,
+            unlock_radius_meters=50,
+            story_text="audit story",
+        )
+        tag.circles.add(self.circle)
+        # Signal on Tag creation should have written to PostgreSQL AuditLog
+        self.assertTrue(
+            AuditLog.objects.filter(message__icontains="Audit Target").exists()
+        )
+
+        staff_client = APIClient()
+        staff_client.force_login(self.creator)
+        res = staff_client.get("/admin/operations/logs/?level=INFO&q=Audit+Target")
+        self.assertEqual(res.status_code, 200)
+        self.assertGreaterEqual(len(res.context["log_lines"]), 1)
+
+        clear_res = staff_client.post("/admin/operations/logs/", {"action": "clear_logs"})
+        self.assertEqual(clear_res.status_code, 302)
+        # Only the "Audit log cleared..." entry remains
+        self.assertEqual(AuditLog.objects.count(), 1)
+        self.assertIn("cleared", AuditLog.objects.first().message.lower())
+
+    def test_healthz_endpoint_is_public_and_unthrottled(self):
+        anon = APIClient()
+        for _ in range(15):
+            res = anon.get("/api/healthz/")
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.data["status"], "ok")
+            self.assertEqual(res.data["database"], "ok")

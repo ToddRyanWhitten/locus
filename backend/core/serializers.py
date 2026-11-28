@@ -30,21 +30,18 @@ from .models import (
 
 
 class UserBriefSerializer(serializers.ModelSerializer):
+    """Public user summary nested on tags, circles, and chat messages (no extra SQL queries)."""
+
     display_name = serializers.SerializerMethodField()
     avatar_url = serializers.SerializerMethodField()
-    storage_used_mb = serializers.SerializerMethodField()
-    storage_quota_mb = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = (
             "id",
             "username",
-            "email",
             "display_name",
             "avatar_url",
-            "storage_used_mb",
-            "storage_quota_mb",
         )
 
     def get_display_name(self, obj: User) -> str:
@@ -54,6 +51,24 @@ class UserBriefSerializer(serializers.ModelSerializer):
     def get_avatar_url(self, obj: User) -> str:
         profile = getattr(obj, "profile", None)
         return profile.avatar_url if profile else ""
+
+
+class CurrentUserSerializer(UserBriefSerializer):
+    """Private profile serializer returned only to the authenticated user themselves."""
+
+    storage_used_mb = serializers.SerializerMethodField()
+    storage_quota_mb = serializers.SerializerMethodField()
+
+    class Meta(UserBriefSerializer.Meta):
+        fields = (
+            "id",
+            "username",
+            "email",
+            "display_name",
+            "avatar_url",
+            "storage_used_mb",
+            "storage_quota_mb",
+        )
 
     def get_storage_used_mb(self, obj: User) -> float:
         profile = getattr(obj, "profile", None)
@@ -160,10 +175,17 @@ class TagSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
         if not request or not request.user.is_authenticated:
             return None
-        unlock = obj.unlocks.filter(user=request.user).first()
-        return unlock.unlocked_at.isoformat() if unlock else None
+        # Iterate prefetched unlocks to avoid N+1 queries
+        for unlock in obj.unlocks.all():
+            if unlock.user_id == request.user.id:
+                return unlock.unlocked_at.isoformat()
+        return None
 
     def get_distance_meters(self, obj: Tag):
+        # Prefer PostGIS spheroidal distance annotation when present on the queryset
+        annotated_dist = getattr(obj, "distance", None)
+        if annotated_dist is not None:
+            return round(float(annotated_dist.m), 2)
         viewer_lat = self.context.get("viewer_lat")
         viewer_lon = self.context.get("viewer_lon")
         if viewer_lat is None or viewer_lon is None:
@@ -198,7 +220,8 @@ class TagSerializer(serializers.ModelSerializer):
         return []  # Locked until visited!
 
     def get_unlock_count(self, obj: Tag) -> int:
-        return obj.unlocks.count()
+        # Use prefetched unlocks list to avoid N+1 COUNT queries
+        return len(obj.unlocks.all())
 
 
 class TagCreateUpdateSerializer(serializers.ModelSerializer):
@@ -293,7 +316,10 @@ class CircleSerializer(serializers.ModelSerializer):
         read_only_fields = ("invite_code", "created_by", "created_at")
 
     def get_tag_count(self, obj: Circle) -> int:
-        return obj.tags.count()
+        annotated = getattr(obj, "annotated_tag_count", None)
+        if annotated is not None:
+            return int(annotated)
+        return len(obj.tags.all())
 
 
 class CircleMessageSerializer(serializers.ModelSerializer):

@@ -20,7 +20,6 @@ primary_region = "iad"
   # Staff-only fallback for Django Admin file links (end-user media uses signed /api/media/<id>/ URLs).
   DJANGO_SERVE_MEDIA = "True"
   MEDIA_ROOT = "/data/media"
-  LOG_DIR = "/data/logs"
   # Secrets (set with `fly secrets set`, never here): DJANGO_SECRET_KEY, DATABASE_URL
   # DATABASE_URL points at the private PostGIS app: postgres://locus_user:<pw>@locus-postgis.internal:5432/locus
 
@@ -35,6 +34,13 @@ primary_region = "iad"
   auto_stop_machines = "off"
   auto_start_machines = true
   min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/api/healthz/"
 
 [[vm]]
   size = "shared-cpu-1x"

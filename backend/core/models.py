@@ -13,6 +13,8 @@ import secrets
 import uuid
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.contrib.gis.db import models as gis_models
+from django.contrib.gis.geos import Point
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Sum
@@ -20,6 +22,10 @@ from django.db.models import Sum
 
 def generate_invite_code() -> str:
     return secrets.token_urlsafe(6).upper()[:8]
+
+
+def default_storage_quota_mb() -> int:
+    return settings.DEFAULT_STORAGE_QUOTA_MB
 
 
 class UserProfile(models.Model):
@@ -30,7 +36,7 @@ class UserProfile(models.Model):
     bio = models.TextField(blank=True, help_text="Short family or personal bio.")
     avatar_url = models.URLField(blank=True)
     storage_quota_mb = models.PositiveIntegerField(
-        default=settings.DEFAULT_STORAGE_QUOTA_MB,
+        default=default_storage_quota_mb,
         help_text="Maximum storage space (in MB) allowed for this user's uploaded media.",
     )
     created_at = models.DateTimeField(auto_now_add=True)
@@ -40,6 +46,9 @@ class UserProfile(models.Model):
 
     @property
     def storage_used_bytes(self) -> int:
+        cached = getattr(self, "_storage_used_bytes", None)
+        if cached is not None:
+            return int(cached)
         total = TagMedia.objects.filter(tag__creator=self.user).aggregate(
             total_bytes=Sum("file_size_bytes")
         )["total_bytes"]
@@ -53,7 +62,8 @@ class UserProfile(models.Model):
     def storage_usage_percent(self) -> float:
         if self.storage_quota_mb <= 0:
             return 100.0
-        return round((self.storage_used_mb / self.storage_quota_mb) * 100.0, 1)
+        used_mb = round(self.storage_used_bytes / (1024 * 1024), 2)
+        return round((used_mb / self.storage_quota_mb) * 100.0, 1)
 
 
 class Circle(models.Model):
@@ -153,7 +163,7 @@ class Tag(models.Model):
         help_text="Human-readable address or landmark name.",
     )
 
-    # Geospatial Coordinates (WGS84)
+    # Geospatial Coordinates (WGS84) + PostGIS Geography Point (GiST indexed)
     latitude = models.FloatField(
         validators=[MinValueValidator(-90.0), MaxValueValidator(90.0)],
         help_text="WGS84 Latitude in decimal degrees.",
@@ -161,6 +171,12 @@ class Tag(models.Model):
     longitude = models.FloatField(
         validators=[MinValueValidator(-180.0), MaxValueValidator(180.0)],
         help_text="WGS84 Longitude in decimal degrees.",
+    )
+    location = gis_models.PointField(
+        geography=True,
+        srid=4326,
+        spatial_index=True,
+        help_text="PostGIS WGS84 geography point (lon, lat), kept in sync with latitude/longitude.",
     )
     unlock_radius_meters = models.PositiveIntegerField(
         default=75,
@@ -189,6 +205,14 @@ class Tag(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+
+    def save(self, *args, **kwargs):
+        if self.latitude is not None and self.longitude is not None:
+            self.location = Point(float(self.longitude), float(self.latitude), srid=4326)
+        elif self.location is not None:
+            self.longitude = float(self.location.x)
+            self.latitude = float(self.location.y)
+        super().save(*args, **kwargs)
 
     def __str__(self) -> str:
         return f"{self.title} (@ {self.latitude:.4f}, {self.longitude:.4f}) by {self.creator.username}"
@@ -299,3 +323,22 @@ class CircleMessage(models.Model):
 
     def __str__(self) -> str:
         return f"[{self.circle.name}] {self.sender.username}: {self.text[:50]}"
+
+
+class AuditLog(models.Model):
+    """
+    Multiprocess-safe application and geofence audit log stored in PostgreSQL.
+    Populated by the `locus` logger and viewed/filtered in Django Admin Operations.
+    """
+
+    id = models.BigAutoField(primary_key=True)
+    level = models.CharField(max_length=16, db_index=True)
+    logger_name = models.CharField(max_length=64, default="locus")
+    message = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self) -> str:
+        return f"[{self.created_at:%Y-%m-%d %H:%M:%S}] {self.level} {self.message[:60]}"

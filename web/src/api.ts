@@ -1,4 +1,4 @@
-import { Circle, CircleMessage, Tag, TagMediaItem, UserBrief } from "./types";
+import { Circle, CircleMessage, CurrentUser, Tag, TagMediaItem } from "./types";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api";
 
@@ -119,12 +119,12 @@ async function apiRequest<T>(
 
 export const api = {
   login: (username: string, password: string) =>
-    apiRequest<{ user: UserBrief; access: string; refresh: string }>("/auth/login/", {
+    apiRequest<{ user: CurrentUser; access: string; refresh: string }>("/auth/login/", {
       method: "POST",
       body: JSON.stringify({ username, password }),
     }),
 
-  getMe: () => apiRequest<UserBrief>("/auth/me/"),
+  getMe: () => apiRequest<CurrentUser>("/auth/me/"),
 
   getCircles: () => apiRequest<Circle[]>("/circles/"),
 

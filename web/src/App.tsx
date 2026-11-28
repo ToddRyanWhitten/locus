@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { ADMIN_URL, api, getAuthToken, setAuthToken } from "./api";
-import { Circle, CircleMessage, Tag, UserBrief } from "./types";
+import { Circle, CircleMessage, CurrentUser, Tag } from "./types";
 import { LocusMapView } from "./components/LocusMapView";
 import { TagEditorModal } from "./components/TagEditorModal";
 import { TagDetailPanel } from "./components/TagDetailPanel";
@@ -8,7 +8,7 @@ import { TagDetailPanel } from "./components/TagDetailPanel";
 const IS_DEV = import.meta.env.DEV;
 
 export const App: React.FC = () => {
-  const [user, setUser] = useState<UserBrief | null>(null);
+  const [user, setUser] = useState<CurrentUser | null>(null);
   const [usernameInput, setUsernameInput] = useState(IS_DEV ? "dad" : "");
   const [passwordInput, setPasswordInput] = useState(IS_DEV ? "locus123" : "");
   const [authError, setAuthError] = useState<string | null>(null);

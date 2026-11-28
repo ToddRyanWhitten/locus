@@ -196,10 +196,12 @@ DEFAULT_STORAGE_QUOTA_MB = int(os.getenv("DEFAULT_STORAGE_QUOTA_MB", "500"))
 MEDIA_URL_TTL_SECONDS = int(os.getenv("MEDIA_URL_TTL_SECONDS", "3600"))
 MAX_UPLOAD_SIZE_MB = int(os.getenv("MAX_UPLOAD_SIZE_MB", "50"))
 
-# Application Logging (Viewable directly in the Django Admin Portal Log Viewer)
-LOG_DIR = Path(os.getenv("LOG_DIR", BASE_DIR / "logs"))
-LOG_DIR.mkdir(parents=True, exist_ok=True)
-LOG_FILE_PATH = LOG_DIR / "locus.log"
+# Application & Audit Logging:
+# - All workers emit structured logs to stdout/stderr (captured by Fly.io / Docker).
+# - The `locus` logger also persists audit events into PostgreSQL (`core.AuditLog`),
+#   which is multiprocess-safe and viewable in the Django Admin Operations Log Viewer.
+AUDIT_LOG_DB_ENABLED = True
+AUDIT_LOG_MAX_ROWS = int(os.getenv("AUDIT_LOG_MAX_ROWS", "5000"))
 
 LOGGING = {
     "version": 1,
@@ -216,27 +218,23 @@ LOGGING = {
             "class": "logging.StreamHandler",
             "formatter": "verbose",
         },
-        "file": {
-            "class": "logging.handlers.RotatingFileHandler",
-            "filename": str(LOG_FILE_PATH),
-            "maxBytes": 5 * 1024 * 1024,  # 5 MB
-            "backupCount": 3,
-            "formatter": "verbose",
-            "encoding": "utf-8",
+        "audit_db": {
+            "class": "core.audit_logging.DatabaseAuditLogHandler",
+            "max_rows": AUDIT_LOG_MAX_ROWS,
         },
     },
     "root": {
-        "handlers": ["console", "file"],
+        "handlers": ["console"],
         "level": "INFO",
     },
     "loggers": {
         "locus": {
-            "handlers": ["console", "file"],
+            "handlers": ["console", "audit_db"],
             "level": "INFO",
             "propagate": False,
         },
         "django": {
-            "handlers": ["console", "file"],
+            "handlers": ["console"],
             "level": "INFO",
             "propagate": False,
         },

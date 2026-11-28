@@ -1,9 +1,12 @@
 export interface UserBrief {
   id: number;
   username: string;
-  email: string;
   display_name: string;
   avatar_url: string;
+}
+
+export interface CurrentUser extends UserBrief {
+  email: string;
   storage_used_mb: number;
   storage_quota_mb: number;
 }

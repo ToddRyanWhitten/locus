@@ -35,21 +35,21 @@
     </tr>
   </thead>
   <tbody>
-    {% for u in users %}
+    {% for u in user_rows %}
     <tr style="border-top: 1px solid #e2e8f0;">
       <td style="padding: 12px; font-weight: 600;">{{ u.username }}</td>
-      <td style="padding: 12px;">{{ u.profile.display_name|default:u.username }}</td>
-      <td style="padding: 12px;">{{ u.created_tags.count }}</td>
-      <td style="padding: 12px;">{{ u.unlocked_tags.count }}</td>
+      <td style="padding: 12px;">{{ u.display_name }}</td>
+      <td style="padding: 12px;">{{ u.tags_created_count }}</td>
+      <td style="padding: 12px;">{{ u.tags_unlocked_count }}</td>
       <td style="padding: 12px;">
-        <strong>{{ u.profile.storage_used_mb }} MB</strong> / {{ u.profile.storage_quota_mb }} MB
-        ({{ u.profile.storage_usage_percent }}%)
+        <strong>{{ u.storage_used_mb }} MB</strong> / {{ u.storage_quota_mb }} MB
+        ({{ u.storage_usage_percent }}%)
       </td>
       <td style="padding: 12px;">
         <form method="post" style="display: flex; gap: 6px; align-items: center;">
           {% csrf_token %}
           <input type="hidden" name="user_id" value="{{ u.id }}">
-          <input type="number" name="storage_quota_mb" value="{{ u.profile.storage_quota_mb }}" min="10" max="100000" style="width: 90px; padding: 4px 8px;">
+          <input type="number" name="storage_quota_mb" value="{{ u.storage_quota_mb }}" min="10" max="100000" style="width: 90px; padding: 4px 8px;">
           <button type="submit" style="background: #0284c7; color: white; border: none; padding: 5px 10px; border-radius: 4px; cursor: pointer;">Save</button>
         </form>
       </td>

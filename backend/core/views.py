@@ -14,9 +14,11 @@ from pathlib import Path
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.contrib.auth.password_validation import validate_password
+from django.contrib.gis.db.models.functions import Distance
+from django.contrib.gis.geos import Point
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import transaction
-from django.db.models import Q
+from django.db import DatabaseError, connection, transaction
+from django.db.models import Count, ExpressionWrapper, F, FloatField, Q
 from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
@@ -45,10 +47,10 @@ from .models import (
 from .serializers import (
     CircleMessageSerializer,
     CircleSerializer,
+    CurrentUserSerializer,
     TagCreateUpdateSerializer,
     TagMediaSerializer,
     TagSerializer,
-    UserBriefSerializer,
 )
 
 logger = logging.getLogger("locus")
@@ -110,7 +112,7 @@ def register_user(request):
     refresh = RefreshToken.for_user(user)
     return Response(
         {
-            "user": UserBriefSerializer(user).data,
+            "user": CurrentUserSerializer(user).data,
             "access": str(refresh.access_token),
             "refresh": str(refresh),
         },
@@ -139,7 +141,7 @@ def login_user(request):
     logger.info(f"User '{user.username}' signed in via API")
     return Response(
         {
-            "user": UserBriefSerializer(user).data,
+            "user": CurrentUserSerializer(user).data,
             "access": str(refresh.access_token),
             "refresh": str(refresh),
         }
@@ -150,7 +152,24 @@ def login_user(request):
 @permission_classes([permissions.IsAuthenticated])
 def current_user_profile(request):
     """Return the authenticated user's profile and storage quota metrics."""
-    return Response(UserBriefSerializer(request.user).data)
+    return Response(CurrentUserSerializer(request.user).data)
+
+
+@api_view(["GET"])
+@permission_classes([permissions.AllowAny])
+@throttle_classes([])
+def healthz(request):
+    """Lightweight liveness/readiness probe for Fly.io & container orchestrators."""
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+    except DatabaseError:
+        return Response(
+            {"status": "error", "database": "unavailable"},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    return Response({"status": "ok", "database": "ok"})
 
 
 @api_view(["GET"])
@@ -218,7 +237,9 @@ class CircleViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return (
             Circle.objects.filter(members=self.request.user)
-            .prefetch_related("memberships__user__profile", "tags")
+            .select_related("created_by__profile")
+            .prefetch_related("memberships__user__profile")
+            .annotate(annotated_tag_count=Count("tags", distinct=True))
             .distinct()
         )
 
@@ -363,6 +384,16 @@ class TagViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     parser_classes = [JSONParser, MultiPartParser, FormParser]
 
+    def _get_viewer_coords(self):
+        lat_str = self.request.query_params.get("lat")
+        lon_str = self.request.query_params.get("lng") or self.request.query_params.get("lon")
+        if lat_str is not None and lon_str is not None:
+            try:
+                return parse_coordinates(lat_str, lon_str)
+            except ValueError:
+                return None
+        return None
+
     def get_queryset(self):
         user = self.request.user
         circle_id = self.request.query_params.get("circle_id")
@@ -379,6 +410,12 @@ class TagViewSet(viewsets.ModelViewSet):
             except (ValueError, TypeError):
                 return Tag.objects.none()
             qs = qs.filter(circles__id=parsed_circle_id)
+
+        viewer_coords = self._get_viewer_coords()
+        if viewer_coords is not None:
+            viewer_lat, viewer_lon = viewer_coords
+            viewer_point = Point(viewer_lon, viewer_lat, srid=4326)
+            qs = qs.annotate(distance=Distance("location", viewer_point))
         return qs
 
     def get_serializer_context(self):
@@ -388,15 +425,9 @@ class TagViewSet(viewsets.ModelViewSet):
             ctx["unlocked_tag_ids"] = set(
                 TagUnlock.objects.filter(user=user).values_list("tag_id", flat=True)
             )
-        lat_str = self.request.query_params.get("lat")
-        lon_str = self.request.query_params.get("lng") or self.request.query_params.get("lon")
-        if lat_str is not None and lon_str is not None:
-            try:
-                viewer_lat, viewer_lon = parse_coordinates(lat_str, lon_str)
-                ctx["viewer_lat"] = viewer_lat
-                ctx["viewer_lon"] = viewer_lon
-            except ValueError:
-                pass
+        viewer_coords = self._get_viewer_coords()
+        if viewer_coords is not None:
+            ctx["viewer_lat"], ctx["viewer_lon"] = viewer_coords
         return ctx
 
     def get_serializer_class(self):
@@ -410,6 +441,9 @@ class TagViewSet(viewsets.ModelViewSet):
             return True
         if user.is_staff or tag.creator_id == user.id or tag.id in unlocked_ids:
             return True
+        annotated_dist = getattr(tag, "distance", None)
+        if annotated_dist is not None:
+            return float(annotated_dist.m) <= (tag.unlock_radius_meters * 1.5)
         if viewer_lat is not None and viewer_lon is not None:
             dist = calculate_distance_meters(viewer_lat, viewer_lon, tag.latitude, tag.longitude)
             # Reveal hidden surprise pin when within unlock_radius_meters * 1.5
@@ -418,13 +452,8 @@ class TagViewSet(viewsets.ModelViewSet):
 
     def list(self, request, *args, **kwargs):
         """
-        Return Tags visible to the user.
-        Note on Option B (`visibility == 'HIDDEN'`):
-        Hidden tags are still returned if:
-        1. The user is the creator (or staff), OR
-        2. The user has already unlocked the tag, OR
-        3. The user's current GPS coordinates (`?lat=...&lng=...`) are within 1.5x the unlock radius
-           so the mobile app can trigger a nearby surprise alert!
+        Return Tags visible to the user, using PostGIS geography queries (`ST_DWithin` / `ST_Distance`)
+        for `HIDDEN` tag proximity filtering when `?lat=...&lng=...` are provided.
         """
         queryset = self.filter_queryset(self.get_queryset())
         ctx = self.get_serializer_context()
@@ -432,13 +461,22 @@ class TagViewSet(viewsets.ModelViewSet):
         viewer_lat = ctx.get("viewer_lat")
         viewer_lon = ctx.get("viewer_lon")
 
-        visible_tags = [
-            tag
-            for tag in queryset
-            if self._is_hidden_tag_visible(tag, request.user, unlocked_ids, viewer_lat, viewer_lon)
-        ]
+        if not request.user.is_staff:
+            visibility_q = (
+                Q(visibility=Tag.Visibility.TEASER)
+                | Q(creator=request.user)
+                | Q(id__in=unlocked_ids)
+            )
+            if viewer_lat is not None and viewer_lon is not None:
+                viewer_point = Point(viewer_lon, viewer_lat, srid=4326)
+                reveal_radius = ExpressionWrapper(
+                    F("unlock_radius_meters") * 1.5,
+                    output_field=FloatField(),
+                )
+                visibility_q |= Q(location__dwithin=(viewer_point, reveal_radius))
+            queryset = queryset.filter(visibility_q)
 
-        serializer = TagSerializer(visible_tags, many=True, context=ctx)
+        serializer = TagSerializer(queryset, many=True, context=ctx)
         return Response(serializer.data)
 
     def retrieve(self, request, *args, **kwargs):
@@ -533,9 +571,20 @@ class TagViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        distance_m = calculate_distance_meters(
-            viewer_lat, viewer_lon, tag.latitude, tag.longitude
+        viewer_point = Point(viewer_lon, viewer_lat, srid=4326)
+        postgis_dist = (
+            Tag.objects.filter(pk=tag.pk)
+            .annotate(distance=Distance("location", viewer_point))
+            .values_list("distance", flat=True)
+            .first()
         )
+        distance_m = (
+            round(float(postgis_dist.m), 2)
+            if postgis_dist is not None
+            else calculate_distance_meters(viewer_lat, viewer_lon, tag.latitude, tag.longitude)
+        )
+        if postgis_dist is not None:
+            tag.distance = postgis_dist
 
         if distance_m > tag.unlock_radius_meters:
             if (

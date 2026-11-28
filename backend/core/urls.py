@@ -6,6 +6,7 @@ from .views import (
     CircleViewSet,
     TagViewSet,
     current_user_profile,
+    healthz,
     login_user,
     register_user,
     serve_tag_media,
@@ -16,6 +17,7 @@ router.register(r"circles", CircleViewSet, basename="circle")
 router.register(r"tags", TagViewSet, basename="tag")
 
 urlpatterns = [
+    path("healthz/", healthz, name="healthz"),
     path("auth/register/", register_user, name="auth-register"),
     path("auth/login/", login_user, name="auth-login"),
     path("auth/refresh/", TokenRefreshView.as_view(), name="auth-refresh"),
