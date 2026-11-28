@@ -7,6 +7,7 @@ from .views import (
     current_user_profile,
     login_user,
     register_user,
+    serve_tag_media,
 )
 
 router = DefaultRouter()
@@ -17,5 +18,6 @@ urlpatterns = [
     path("auth/register/", register_user, name="auth-register"),
     path("auth/login/", login_user, name="auth-login"),
     path("auth/me/", current_user_profile, name="auth-me"),
+    path("media/<uuid:media_id>/", serve_tag_media, name="tag-media-serve"),
     path("", include(router.urls)),
 ]

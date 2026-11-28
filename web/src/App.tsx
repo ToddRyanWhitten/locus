@@ -5,10 +5,12 @@ import { LocusMapView } from "./components/LocusMapView";
 import { TagEditorModal } from "./components/TagEditorModal";
 import { TagDetailPanel } from "./components/TagDetailPanel";
 
+const IS_DEV = import.meta.env.DEV;
+
 export const App: React.FC = () => {
   const [user, setUser] = useState<UserBrief | null>(null);
-  const [usernameInput, setUsernameInput] = useState("dad");
-  const [passwordInput, setPasswordInput] = useState("locus123");
+  const [usernameInput, setUsernameInput] = useState(IS_DEV ? "dad" : "");
+  const [passwordInput, setPasswordInput] = useState(IS_DEV ? "locus123" : "");
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [circles, setCircles] = useState<Circle[]>([]);
@@ -164,44 +166,46 @@ export const App: React.FC = () => {
             </button>
           </form>
 
-          <div
-            style={{
-              marginTop: 20,
-              paddingTop: 16,
-              borderTop: "1px solid #334155",
-              fontSize: "12.5px",
-            }}
-          >
-            <div style={{ color: "#cbd5e1", marginBottom: 8, fontWeight: 600 }}>
-              ⚡ Quick Demo Role Switcher:
+          {IS_DEV && (
+            <div
+              style={{
+                marginTop: 20,
+                paddingTop: 16,
+                borderTop: "1px solid #334155",
+                fontSize: "12.5px",
+              }}
+            >
+              <div style={{ color: "#cbd5e1", marginBottom: 8, fontWeight: 600 }}>
+                ⚡ Quick Demo Role Switcher:
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => handleLogin("dad", "locus123")}
+                >
+                  👨‍👧 Sign in as Dad (Recorder)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => handleLogin("daughter", "locus123")}
+                >
+                  🚶‍♀️ Sign in as Daughter (Viewer)
+                </button>
+              </div>
+              <div style={{ marginTop: 12, textAlign: "center" }}>
+                <a
+                  href="http://localhost:8000/admin/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ color: "#38bdf8", textDecoration: "none", fontSize: "12px" }}
+                >
+                  🛠️ Open Django Administrative Portal (Port 8000) →
+                </a>
+              </div>
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => handleLogin("dad", "locus123")}
-              >
-                👨‍👧 Sign in as Dad (Recorder)
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => handleLogin("daughter", "locus123")}
-              >
-                🚶‍♀️ Sign in as Daughter (Viewer)
-              </button>
-            </div>
-            <div style={{ marginTop: 12, textAlign: "center" }}>
-              <a
-                href="http://localhost:8000/admin/"
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ color: "#38bdf8", textDecoration: "none", fontSize: "12px" }}
-              >
-                🛠️ Open Django Administrative Portal (Port 8000) →
-              </a>
-            </div>
-          </div>
+          )}
         </div>
       </div>
     );
@@ -256,15 +260,17 @@ export const App: React.FC = () => {
             Signed in as <strong>{user.display_name}</strong> ({user.storage_used_mb}/
             {user.storage_quota_mb} MB)
           </span>
-          <button
-            className="btn btn-secondary"
-            style={{ fontSize: "12px", padding: "5px 10px" }}
-            onClick={() =>
-              handleLogin(user.username === "dad" ? "daughter" : "dad", "locus123")
-            }
-          >
-            🔄 Switch to {user.username === "dad" ? "Daughter (Viewer)" : "Dad (Recorder)"}
-          </button>
+          {IS_DEV && (
+            <button
+              className="btn btn-secondary"
+              style={{ fontSize: "12px", padding: "5px 10px" }}
+              onClick={() =>
+                handleLogin(user.username === "dad" ? "daughter" : "dad", "locus123")
+              }
+            >
+              🔄 Switch to {user.username === "dad" ? "Daughter (Viewer)" : "Dad (Recorder)"}
+            </button>
+          )}
           <a
             href="http://localhost:8000/admin/"
             target="_blank"

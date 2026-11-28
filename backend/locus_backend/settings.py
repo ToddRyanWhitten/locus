@@ -24,11 +24,10 @@ SECRET_KEY = os.getenv("DJANGO_SECRET_KEY") or _DEV_SECRET_KEY
 if not DEBUG and SECRET_KEY == _DEV_SECRET_KEY:
     raise ImproperlyConfigured("DJANGO_SECRET_KEY must be set when DJANGO_DEBUG is off.")
 
+_DEFAULT_ALLOWED_HOSTS = "localhost,127.0.0.1,10.0.2.2" if DEBUG else ""
 ALLOWED_HOSTS = [
     host.strip()
-    for host in os.getenv(
-        "DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,10.0.2.2,*"
-    ).split(",")
+    for host in os.getenv("DJANGO_ALLOWED_HOSTS", _DEFAULT_ALLOWED_HOSTS).split(",")
     if host.strip()
 ]
 
@@ -150,19 +149,40 @@ if not DEBUG:
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# CORS settings for End-User Web Portal & Expo Mobile App
-CORS_ALLOW_ALL_ORIGINS = True
-CORS_ALLOW_CREDENTIALS = True
+# CORS settings for End-User Web Portal (mobile clients use JWT without CORS).
+# Never combine CORS_ALLOW_ALL_ORIGINS with CORS_ALLOW_CREDENTIALS.
+_DEFAULT_CORS_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173" if DEBUG else ""
+CORS_ALLOW_ALL_ORIGINS = False
+CORS_ALLOW_CREDENTIALS = False
+CORS_ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("DJANGO_CORS_ALLOWED_ORIGINS", _DEFAULT_CORS_ORIGINS).split(",")
+    if origin.strip()
+]
 
 # Django REST Framework + JWT
+_DRF_AUTH_CLASSES = [
+    "rest_framework_simplejwt.authentication.JWTAuthentication",
+]
+if DEBUG:
+    _DRF_AUTH_CLASSES.append("rest_framework.authentication.SessionAuthentication")
+
 REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
-        "rest_framework.authentication.SessionAuthentication",
-    ),
+    "DEFAULT_AUTHENTICATION_CLASSES": tuple(_DRF_AUTH_CLASSES),
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticated",
     ),
+    "DEFAULT_THROTTLE_CLASSES": (
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+        "rest_framework.throttling.ScopedRateThrottle",
+    ),
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": "60/minute",
+        "user": "300/minute",
+        "auth": "10/minute",
+        "invite_join": "10/minute",
+    },
 }
 
 SIMPLE_JWT = {
@@ -171,8 +191,10 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
 }
 
-# Storage Quota Default (MB)
+# Storage Quota Default (MB), Signed Media TTL, and Per-File Upload Cap
 DEFAULT_STORAGE_QUOTA_MB = int(os.getenv("DEFAULT_STORAGE_QUOTA_MB", "500"))
+MEDIA_URL_TTL_SECONDS = int(os.getenv("MEDIA_URL_TTL_SECONDS", "3600"))
+MAX_UPLOAD_SIZE_MB = int(os.getenv("MAX_UPLOAD_SIZE_MB", "50"))
 
 # Application Logging (Viewable directly in the Django Admin Portal Log Viewer)
 LOG_DIR = Path(os.getenv("LOG_DIR", BASE_DIR / "logs"))

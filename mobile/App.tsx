@@ -63,8 +63,8 @@ interface Tag {
 export default function App() {
   const [token, setToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<any>(null);
-  const [username, setUsername] = useState("daughter");
-  const [password, setPassword] = useState("locus123");
+  const [username, setUsername] = useState(__DEV__ ? "daughter" : "");
+  const [password, setPassword] = useState(__DEV__ ? "locus123" : "");
 
   const [userCoords, setUserCoords] = useState<{
     latitude: number;
@@ -358,20 +358,22 @@ export default function App() {
           )}
         </TouchableOpacity>
 
-        <View style={styles.quickRoleRow}>
-          <TouchableOpacity
-            style={styles.secondaryBtn}
-            onPress={() => signIn("daughter", "locus123")}
-          >
-            <Text style={styles.secondaryBtnText}>🚶‍♀️ Daughter (Viewer)</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.secondaryBtn}
-            onPress={() => signIn("dad", "locus123")}
-          >
-            <Text style={styles.secondaryBtnText}>👨‍👧 Dad (Recorder)</Text>
-          </TouchableOpacity>
-        </View>
+        {__DEV__ && (
+          <View style={styles.quickRoleRow}>
+            <TouchableOpacity
+              style={styles.secondaryBtn}
+              onPress={() => signIn("daughter", "locus123")}
+            >
+              <Text style={styles.secondaryBtnText}>🚶‍♀️ Daughter (Viewer)</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.secondaryBtn}
+              onPress={() => signIn("dad", "locus123")}
+            >
+              <Text style={styles.secondaryBtnText}>👨‍👧 Dad (Recorder)</Text>
+            </TouchableOpacity>
+          </View>
+        )}
       </SafeAreaView>
     );
   }
@@ -524,18 +526,20 @@ export default function App() {
                     <Text style={styles.primaryBtnText}>🔓 Unlock Here</Text>
                   </TouchableOpacity>
 
-                  <TouchableOpacity
-                    style={styles.secondaryBtn}
-                    onPress={() => {
-                      // Dev helper to walk directly to the tag's coordinates in emulator
-                      setUserCoords({
-                        latitude: selectedTag.latitude,
-                        longitude: selectedTag.longitude,
-                      });
-                    }}
-                  >
-                    <Text style={styles.secondaryBtnText}>🚶 Walk to Pin (Sim)</Text>
-                  </TouchableOpacity>
+                  {__DEV__ && (
+                    <TouchableOpacity
+                      style={styles.secondaryBtn}
+                      onPress={() => {
+                        // Dev helper to walk directly to the tag's coordinates in emulator
+                        setUserCoords({
+                          latitude: selectedTag.latitude,
+                          longitude: selectedTag.longitude,
+                        });
+                      }}
+                    >
+                      <Text style={styles.secondaryBtnText}>🚶 Walk to Pin (Sim)</Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
               </View>
             )}

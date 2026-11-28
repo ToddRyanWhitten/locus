@@ -237,16 +237,18 @@ export const TagDetailPanel: React.FC<TagDetailPanelProps> = ({
               ` and ${tag.media_summary.total} media attachment(s) (${tag.media_summary.images} photo, ${tag.media_summary.audio} audio, ${tag.media_summary.video} video)`}
             . Once visited, it will remain unlocked here on the web forever!
           </p>
-          <button
-            className="btn btn-primary"
-            onClick={handleSimulatePhysicalVisit}
-            disabled={simulatingWalk}
-            title="For development/testing: sends the tag's GPS coordinates to /api/tags/{id}/unlock/"
-          >
-            {simulatingWalk
-              ? "Verifying Geofence..."
-              : "🧪 Dev Simulator: Simulate Standing at Location Now"}
-          </button>
+          {import.meta.env.DEV && (
+            <button
+              className="btn btn-primary"
+              onClick={handleSimulatePhysicalVisit}
+              disabled={simulatingWalk}
+              title="For development/testing: sends the tag's GPS coordinates to /api/tags/{id}/unlock/"
+            >
+              {simulatingWalk
+                ? "Verifying Geofence..."
+                : "🧪 Dev Simulator: Simulate Standing at Location Now"}
+            </button>
+          )}
         </div>
       )}
     </div>

@@ -10,10 +10,15 @@ Enforces the core Locus privacy & scavenger-hunt rule:
   (though `media_summary` counts of photos/audio/video are shown as a teaser!).
 """
 
+import math
+from urllib.parse import urlencode
+
 from django.contrib.auth.models import User
+from django.urls import reverse
 from rest_framework import serializers
 
 from .geo import calculate_distance_meters
+from .media_security import sign_media_access
 from .models import (
     Circle,
     CircleMembership,
@@ -78,19 +83,23 @@ class TagMediaSerializer(serializers.ModelSerializer):
     def get_file_url(self, obj: TagMedia) -> str:
         if not obj.file:
             return ""
+        url = reverse("tag-media-serve", kwargs={"media_id": obj.id})
         request = self.context.get("request")
+        if request and getattr(request, "user", None) and request.user.is_authenticated:
+            sig = sign_media_access(obj.id, request.user.id)
+            url = f"{url}?{urlencode({'sig': sig})}"
+            return request.build_absolute_uri(url)
         if request:
-            return request.build_absolute_uri(obj.file.url)
-        return obj.file.url
+            return request.build_absolute_uri(url)
+        return url
 
 
 class TagSerializer(serializers.ModelSerializer):
     creator = UserBriefSerializer(read_only=True)
     circle_ids = serializers.PrimaryKeyRelatedField(
         many=True,
-        queryset=Circle.objects.all(),
+        read_only=True,
         source="circles",
-        required=False,
     )
     is_creator = serializers.SerializerMethodField()
     is_unlocked = serializers.SerializerMethodField()
@@ -195,7 +204,7 @@ class TagSerializer(serializers.ModelSerializer):
 class TagCreateUpdateSerializer(serializers.ModelSerializer):
     circle_ids = serializers.PrimaryKeyRelatedField(
         many=True,
-        queryset=Circle.objects.all(),
+        queryset=Circle.objects.none(),
         source="circles",
         required=False,
     )
@@ -215,6 +224,45 @@ class TagCreateUpdateSerializer(serializers.ModelSerializer):
             "recorded_year",
             "circle_ids",
         )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        request = self.context.get("request")
+        if request and request.user and request.user.is_authenticated:
+            self.fields["circle_ids"].child_relation.queryset = Circle.objects.filter(
+                members=request.user
+            )
+
+    def validate_circle_ids(self, circles):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            raise serializers.ValidationError("Authentication required.")
+        if not circles:
+            return circles
+        allowed_ids = set(
+            Circle.objects.filter(members=request.user).values_list("id", flat=True)
+        )
+        unauthorized = [str(c.id) for c in circles if c.id not in allowed_ids]
+        if unauthorized:
+            raise serializers.ValidationError(
+                "You can only attach tags to circles you are a member of."
+            )
+        return circles
+
+    def validate_latitude(self, value):
+        if not math.isfinite(value) or not (-90.0 <= value <= 90.0):
+            raise serializers.ValidationError("Latitude must be a finite number between -90 and 90.")
+        return value
+
+    def validate_longitude(self, value):
+        if not math.isfinite(value) or not (-180.0 <= value <= 180.0):
+            raise serializers.ValidationError("Longitude must be a finite number between -180 and 180.")
+        return value
+
+    def validate_unlock_radius_meters(self, value):
+        if not (1 <= value <= 50000):
+            raise serializers.ValidationError("Unlock radius must be between 1 and 50,000 meters.")
+        return value
 
 
 class CircleMembershipSerializer(serializers.ModelSerializer):

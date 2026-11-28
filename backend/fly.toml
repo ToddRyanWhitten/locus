@@ -15,6 +15,9 @@ primary_region = "iad"
   DJANGO_DEBUG = "False"
   DJANGO_ALLOWED_HOSTS = "locus-memories-api.fly.dev"
   DJANGO_CSRF_TRUSTED_ORIGINS = "https://locus-memories-api.fly.dev"
+  # Set to comma-separated web portal origins if you deploy the web app (mobile apps don't need CORS):
+  # DJANGO_CORS_ALLOWED_ORIGINS = "https://your-web-portal.example.com"
+  # Staff-only fallback for Django Admin file links (end-user media uses signed /api/media/<id>/ URLs).
   DJANGO_SERVE_MEDIA = "True"
   MEDIA_ROOT = "/data/media"
   LOG_DIR = "/data/logs"

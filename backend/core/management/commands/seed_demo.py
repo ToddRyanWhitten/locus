@@ -8,8 +8,9 @@ Seeds the Locus database with:
 - Sample group chat messages in the Circle.
 """
 
+from django.conf import settings
 from django.contrib.auth.models import User
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 from core.models import (
     Circle,
@@ -23,7 +24,19 @@ from core.models import (
 class Command(BaseCommand):
     help = "Seed Locus with demo users (todd, dad & daughter), a shared family circle, and sample geospatial tags."
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--force",
+            action="store_true",
+            help="Allow seeding demo accounts with default passwords even when DEBUG=False.",
+        )
+
     def handle(self, *args, **options):
+        if not settings.DEBUG and not options.get("force"):
+            raise CommandError(
+                "Refusing to seed demo superuser accounts ('locus123') when DJANGO_DEBUG is False. "
+                "Re-run with --force only if you intentionally want demo accounts in this environment."
+            )
         todd, created_todd = User.objects.get_or_create(
             username="todd",
             defaults={

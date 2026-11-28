@@ -13,6 +13,7 @@ import secrets
 import uuid
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Sum
 
@@ -153,10 +154,17 @@ class Tag(models.Model):
     )
 
     # Geospatial Coordinates (WGS84)
-    latitude = models.FloatField(help_text="WGS84 Latitude in decimal degrees.")
-    longitude = models.FloatField(help_text="WGS84 Longitude in decimal degrees.")
+    latitude = models.FloatField(
+        validators=[MinValueValidator(-90.0), MaxValueValidator(90.0)],
+        help_text="WGS84 Latitude in decimal degrees.",
+    )
+    longitude = models.FloatField(
+        validators=[MinValueValidator(-180.0), MaxValueValidator(180.0)],
+        help_text="WGS84 Longitude in decimal degrees.",
+    )
     unlock_radius_meters = models.PositiveIntegerField(
         default=75,
+        validators=[MinValueValidator(1), MaxValueValidator(50000)],
         help_text="Radius in meters within which a viewer must stand to unlock this memory.",
     )
     visibility = models.CharField(
