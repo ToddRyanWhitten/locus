@@ -139,6 +139,7 @@ export default function App() {
   const [tags, setTags] = useState<Tag[]>([]);
   const [selectedTag, setSelectedTag] = useState<Tag | null>(null);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Field Recorder Modal State
   const [showRecorderModal, setShowRecorderModal] = useState(false);
@@ -335,6 +336,33 @@ export default function App() {
       });
     } catch (err) {
       console.warn("Failed to load tags:", err);
+    }
+  };
+
+  const handleRefresh = async () => {
+    if (!token || refreshing) return;
+    setRefreshing(true);
+    try {
+      let lat = userCoords.latitude;
+      let lng = userCoords.longitude;
+      if (!simulatingLocationRef.current) {
+        try {
+          const perm = await Location.getForegroundPermissionsAsync();
+          if (perm.status === "granted") {
+            const loc = await Location.getCurrentPositionAsync({
+              accuracy: Location.Accuracy.Balanced,
+            });
+            lat = loc.coords.latitude;
+            lng = loc.coords.longitude;
+            setUserCoords({ latitude: lat, longitude: lng });
+          }
+        } catch {
+          // Use last known coordinates if GPS lookup times out
+        }
+      }
+      await fetchNearbyTags(lat, lng);
+    } finally {
+      setRefreshing(false);
     }
   };
 
@@ -634,6 +662,18 @@ export default function App() {
         </View>
         <View style={{ flexDirection: "row", gap: 8 }}>
           <TouchableOpacity
+            style={styles.logoutBtn}
+            onPress={handleRefresh}
+            disabled={refreshing}
+            accessibilityLabel="Refresh nearby memories"
+          >
+            {refreshing ? (
+              <ActivityIndicator size="small" color="#38bdf8" />
+            ) : (
+              <Text style={styles.logoutBtnText}>↻</Text>
+            )}
+          </TouchableOpacity>
+          <TouchableOpacity
             style={styles.recordBtn}
             onPress={openRecorder}
           >
@@ -807,6 +847,8 @@ export default function App() {
           <FlatList
             data={tags}
             keyExtractor={(item) => item.id}
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
             renderItem={({ item }) => (
               <TouchableOpacity
                 style={styles.listRow}
