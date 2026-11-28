@@ -33,7 +33,7 @@ WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY --chown=app:app . .
 
-RUN chmod +x /app/docker-entrypoint.sh
+RUN chown app:app /app && chmod +x /app/docker-entrypoint.sh
 
 # Collect Django Admin static assets (served by WhiteNoise) as the non-root user.
 RUN gosu app env DJANGO_DEBUG=False DJANGO_SECRET_KEY=collectstatic-build-only \
