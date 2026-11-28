@@ -41,6 +41,8 @@ primary_region = "iad"
     method = "GET"
     timeout = "5s"
     path = "/api/healthz/"
+    [http_service.checks.headers]
+      Host = "locus-memories-api.fly.dev"
 
 [[vm]]
   size = "shared-cpu-1x"
