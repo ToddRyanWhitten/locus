@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import {
   MapContainer,
   TileLayer,
@@ -6,10 +6,15 @@ import {
   Popup,
   Circle as LeafletCircle,
   useMapEvents,
-  useMap,
+  useMap as useLeafletMap,
 } from "react-leaflet";
 import L from "leaflet";
-import { APIProvider, Map as GoogleMap, AdvancedMarker } from "@vis.gl/react-google-maps";
+import {
+  APIProvider,
+  Map as GoogleMap,
+  AdvancedMarker,
+  useMap as useGoogleMap,
+} from "@vis.gl/react-google-maps";
 import { Tag } from "../types";
 
 // Custom HTML pin icons so Locked Teaser Pins vs Unlocked Memories vs Creator Pins are unmistakable
@@ -82,14 +87,65 @@ function LeafletClickEvents({ onMapClick }: MapClickHandlerProps) {
 }
 
 function FlyToSelectedTag({ selectedTag }: { selectedTag: Tag | null }) {
-  const map = useMap();
-  React.useEffect(() => {
+  const map = useLeafletMap();
+  useEffect(() => {
     if (selectedTag) {
       map.flyTo([selectedTag.latitude, selectedTag.longitude], 16, {
         duration: 0.8,
       });
     }
   }, [selectedTag, map]);
+  return null;
+}
+
+function GoogleMapFlyToSelected({ selectedTag }: { selectedTag: Tag | null }) {
+  const map = useGoogleMap();
+  useEffect(() => {
+    if (map && selectedTag) {
+      map.panTo({ lat: selectedTag.latitude, lng: selectedTag.longitude });
+      if ((map.getZoom() ?? 0) < 16) {
+        map.setZoom(16);
+      }
+    }
+  }, [map, selectedTag]);
+  return null;
+}
+
+interface GoogleMapCircleProps {
+  center: { lat: number; lng: number };
+  radius: number;
+  strokeColor: string;
+  fillColor: string;
+  fillOpacity: number;
+  strokeWeight?: number;
+}
+
+function GoogleMapCircle({
+  center,
+  radius,
+  strokeColor,
+  fillColor,
+  fillOpacity,
+  strokeWeight = 1.5,
+}: GoogleMapCircleProps) {
+  const map = useGoogleMap();
+  useEffect(() => {
+    if (!map || typeof google === "undefined" || !google.maps?.Circle) return;
+    const circle = new google.maps.Circle({
+      map,
+      center,
+      radius,
+      strokeColor,
+      strokeOpacity: 0.85,
+      strokeWeight,
+      fillColor,
+      fillOpacity,
+      clickable: false,
+    });
+    return () => {
+      circle.setMap(null);
+    };
+  }, [map, center.lat, center.lng, radius, strokeColor, fillColor, fillOpacity, strokeWeight]);
   return null;
 }
 
@@ -116,6 +172,8 @@ export const LocusMapView: React.FC<LocusMapViewProps> = ({
       ? { lat: tags[0].latitude, lng: tags[0].longitude }
       : { lat: 38.8951, lng: -77.0364 };
 
+  const markerClickedAtRef = useRef<number>(0);
+
   // If user configured a Google Maps API key in .env, render native Google Maps JS SDK
   if (googleMapsApiKey) {
     return (
@@ -127,6 +185,7 @@ export const LocusMapView: React.FC<LocusMapViewProps> = ({
             mapId={googleMapsMapId}
             style={{ width: "100%", height: "100%" }}
             onClick={(ev) => {
+              if (Date.now() - markerClickedAtRef.current < 250) return;
               if (ev.detail.latLng) {
                 onMapClick(
                   Number(ev.detail.latLng.lat.toFixed(6)),
@@ -135,36 +194,108 @@ export const LocusMapView: React.FC<LocusMapViewProps> = ({
               }
             }}
           >
-            {tags.map((tag) => (
-              <AdvancedMarker
-                key={tag.id}
-                position={{ lat: tag.latitude, lng: tag.longitude }}
-                onClick={() => onSelectTag(tag)}
-                title={tag.title}
-              >
-                <div
-                  style={{
-                    padding: "6px 10px",
-                    borderRadius: "20px",
-                    background: tag.is_creator
-                      ? "#0284c7"
-                      : tag.is_unlocked
-                      ? "#10b981"
-                      : "#f59e0b",
-                    color: "#fff",
-                    fontWeight: 700,
-                    fontSize: "12px",
-                    border: "2px solid #fff",
-                    boxShadow: "0 2px 8px rgba(0,0,0,0.35)",
-                    cursor: "pointer",
-                  }}
+            <GoogleMapFlyToSelected selectedTag={selectedTag} />
+
+            {tags.map((tag) => {
+              const isSelected = selectedTag?.id === tag.id;
+              return (
+                <React.Fragment key={tag.id}>
+                  <AdvancedMarker
+                    position={{ lat: tag.latitude, lng: tag.longitude }}
+                    onClick={() => {
+                      markerClickedAtRef.current = Date.now();
+                      onSelectTag(tag);
+                    }}
+                    title={tag.title}
+                  >
+                    <div
+                      style={{
+                        padding: "6px 10px",
+                        borderRadius: "20px",
+                        background: tag.is_creator
+                          ? "#0284c7"
+                          : tag.is_unlocked
+                          ? "#10b981"
+                          : "#f59e0b",
+                        color: "#fff",
+                        fontWeight: 700,
+                        fontSize: "12px",
+                        border: "2px solid #fff",
+                        boxShadow: isSelected
+                          ? "0 0 0 4px rgba(56, 189, 248, 0.55)"
+                          : "0 2px 8px rgba(0,0,0,0.35)",
+                        cursor: "pointer",
+                      }}
+                    >
+                      {tag.is_creator ? "✍️" : tag.is_unlocked ? "🔓" : "🔒"} {tag.title}
+                    </div>
+                  </AdvancedMarker>
+                  <GoogleMapCircle
+                    center={{ lat: tag.latitude, lng: tag.longitude }}
+                    radius={tag.unlock_radius_meters}
+                    strokeColor={tag.is_unlocked ? "#10b981" : "#f59e0b"}
+                    fillColor={tag.is_unlocked ? "#10b981" : "#f59e0b"}
+                    fillOpacity={isSelected ? 0.22 : 0.08}
+                    strokeWeight={isSelected ? 2 : 1}
+                  />
+                </React.Fragment>
+              );
+            })}
+
+            {draftCoords && (
+              <>
+                <AdvancedMarker
+                  position={{ lat: draftCoords.lat, lng: draftCoords.lng }}
+                  title="Draft Tag Location"
                 >
-                  {tag.is_creator ? "✍️" : tag.is_unlocked ? "🔓" : "🔒"} {tag.title}
-                </div>
-              </AdvancedMarker>
-            ))}
+                  <div
+                    style={{
+                      background: "#ec4899",
+                      color: "white",
+                      width: 38,
+                      height: 38,
+                      borderRadius: "50%",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      border: "3px dashed white",
+                      boxShadow: "0 4px 12px rgba(236,72,153,0.6)",
+                      fontSize: "18px",
+                    }}
+                  >
+                    📍
+                  </div>
+                </AdvancedMarker>
+                <GoogleMapCircle
+                  center={{ lat: draftCoords.lat, lng: draftCoords.lng }}
+                  radius={draftCoords.radius}
+                  strokeColor="#ec4899"
+                  fillColor="#ec4899"
+                  fillOpacity={0.2}
+                  strokeWeight={2}
+                />
+              </>
+            )}
           </GoogleMap>
         </APIProvider>
+
+        <div
+          style={{
+            position: "absolute",
+            bottom: 14,
+            left: 14,
+            zIndex: 999,
+            background: "rgba(15, 23, 42, 0.88)",
+            color: "#f8fafc",
+            padding: "8px 12px",
+            borderRadius: "8px",
+            fontSize: "12px",
+            backdropFilter: "blur(6px)",
+            border: "1px solid #334155",
+          }}
+        >
+          💡 <strong>Tip:</strong> Click anywhere on the map to set coordinates for a Tag.
+        </div>
       </div>
     );
   }

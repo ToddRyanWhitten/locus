@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { api, getAuthToken, setAuthToken } from "./api";
+import { ADMIN_URL, api, getAuthToken, setAuthToken } from "./api";
 import { Circle, CircleMessage, Tag, UserBrief } from "./types";
 import { LocusMapView } from "./components/LocusMapView";
 import { TagEditorModal } from "./components/TagEditorModal";
@@ -12,6 +12,7 @@ export const App: React.FC = () => {
   const [usernameInput, setUsernameInput] = useState(IS_DEV ? "dad" : "");
   const [passwordInput, setPasswordInput] = useState(IS_DEV ? "locus123" : "");
   const [authError, setAuthError] = useState<string | null>(null);
+  const [appError, setAppError] = useState<string | null>(null);
 
   const [circles, setCircles] = useState<Circle[]>([]);
   const [activeCircleId, setActiveCircleId] = useState<string>("");
@@ -41,10 +42,10 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (user && activeCircleId) {
+    if (user?.id && activeCircleId) {
       refreshCircleTagsAndChat(activeCircleId);
     }
-  }, [activeCircleId, user]);
+  }, [activeCircleId, user?.id]);
 
   const loadInitialData = async () => {
     try {
@@ -56,23 +57,44 @@ export const App: React.FC = () => {
         setActiveCircleId(userCircles[0].id);
       }
     } catch {
-      setAuthToken(null);
+      setAuthToken(null, null);
       setUser(null);
     }
   };
 
-  const refreshCircleTagsAndChat = async (circleId: string) => {
-    const [circleTags, circleMsgs] = await Promise.all([
-      api.getTags({ circleId }),
-      api.getCircleMessages(circleId),
-    ]);
-    setTags(circleTags);
-    setMessages(circleMsgs);
-    if (circleTags.length > 0 && !selectedTag) {
-      setSelectedTag(circleTags[0]);
-    } else if (selectedTag) {
-      const updated = circleTags.find((t) => t.id === selectedTag.id) || null;
-      setSelectedTag(updated);
+  const refreshUserProfile = async () => {
+    try {
+      const me = await api.getMe();
+      setUser(me);
+    } catch {
+      // Non-fatal: storage badge will sync on next reload
+    }
+  };
+
+  const refreshCircleTagsAndChat = async (
+    circleId: string,
+    preferredTagId?: string | null
+  ) => {
+    try {
+      setAppError(null);
+      const [circleTags, circleMsgs] = await Promise.all([
+        api.getTags({ circleId }),
+        api.getCircleMessages(circleId),
+      ]);
+      setTags(circleTags);
+      setMessages(circleMsgs);
+      setSelectedTag((prev) => {
+        if (preferredTagId === null) {
+          return null;
+        }
+        const targetId = preferredTagId ?? prev?.id;
+        if (targetId) {
+          return circleTags.find((t) => t.id === targetId) || circleTags[0] || null;
+        }
+        return circleTags[0] || null;
+      });
+    } catch (err: unknown) {
+      setAppError(err instanceof Error ? err.message : "Failed to load circle data.");
     }
   };
 
@@ -80,48 +102,61 @@ export const App: React.FC = () => {
     setAuthError(null);
     try {
       const res = await api.login(u, p);
-      setAuthToken(res.access);
+      setAuthToken(res.access, res.refresh);
+      setSelectedTag(null);
+      setIsCreatingTag(false);
+      setEditingTag(null);
       setUser(res.user);
       const userCircles = await api.getCircles();
       setCircles(userCircles);
-      if (userCircles.length > 0) {
-        setActiveCircleId(userCircles[0].id);
-      }
-    } catch (err: any) {
-      setAuthError(err.message || "Login failed");
+      setActiveCircleId(userCircles.length > 0 ? userCircles[0].id : "");
+    } catch (err: unknown) {
+      setAuthError(err instanceof Error ? err.message : "Login failed");
     }
   };
 
   const handleLogout = () => {
-    setAuthToken(null);
+    setAuthToken(null, null);
     setUser(null);
+    setCircles([]);
+    setActiveCircleId("");
     setTags([]);
     setSelectedTag(null);
+    setMessages([]);
+    setIsCreatingTag(false);
+    setEditingTag(null);
+    setAppError(null);
   };
 
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!chatInput.trim() || !activeCircleId) return;
-    const msg = await api.postCircleMessage(
-      activeCircleId,
-      chatInput.trim(),
-      selectedTag?.id
-    );
-    setMessages((prev) => [...prev, msg]);
-    setChatInput("");
+    try {
+      setAppError(null);
+      const msg = await api.postCircleMessage(
+        activeCircleId,
+        chatInput.trim(),
+        selectedTag?.id
+      );
+      setMessages((prev) => [...prev, msg]);
+      setChatInput("");
+    } catch (err: unknown) {
+      setAppError(err instanceof Error ? err.message : "Failed to send message.");
+    }
   };
 
   const handleJoinCircle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!joinCode.trim()) return;
     try {
+      setAppError(null);
       const joined = await api.joinCircle(joinCode.trim());
       const updatedCircles = await api.getCircles();
       setCircles(updatedCircles);
       setActiveCircleId(joined.id);
       setJoinCode("");
-    } catch (err: any) {
-      alert(err.message);
+    } catch (err: unknown) {
+      setAppError(err instanceof Error ? err.message : "Failed to join circle.");
     }
   };
 
@@ -196,12 +231,12 @@ export const App: React.FC = () => {
               </div>
               <div style={{ marginTop: 12, textAlign: "center" }}>
                 <a
-                  href="http://localhost:8000/admin/"
+                  href={ADMIN_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                   style={{ color: "#38bdf8", textDecoration: "none", fontSize: "12px" }}
                 >
-                  🛠️ Open Django Administrative Portal (Port 8000) →
+                  🛠️ Open Django Administrative Portal →
                 </a>
               </div>
             </div>
@@ -272,7 +307,7 @@ export const App: React.FC = () => {
             </button>
           )}
           <a
-            href="http://localhost:8000/admin/"
+            href={ADMIN_URL}
             target="_blank"
             rel="noopener noreferrer"
             className="btn btn-secondary"
@@ -321,18 +356,22 @@ export const App: React.FC = () => {
             </button>
           </div>
 
+          {appError && <div className="alert-error">{appError}</div>}
+
           {activeTab === "memories" ? (
             <div className="sidebar-scroll">
               {(isCreatingTag || editingTag) && (
                 <TagEditorModal
+                  key={editingTag?.id ?? "new"}
                   initialCoords={draftCoords}
                   circleId={activeCircleId}
                   editingTag={editingTag}
                   onSaved={(saved) => {
                     setIsCreatingTag(false);
                     setEditingTag(null);
-                    refreshCircleTagsAndChat(activeCircleId);
                     setSelectedTag(saved);
+                    refreshCircleTagsAndChat(activeCircleId, saved.id);
+                    refreshUserProfile();
                   }}
                   onCancel={() => {
                     setIsCreatingTag(false);
@@ -344,14 +383,19 @@ export const App: React.FC = () => {
               {selectedTag && !editingTag && (
                 <TagDetailPanel
                   tag={selectedTag}
-                  onEdit={(t) => setEditingTag(t)}
+                  onEdit={(t) => {
+                    setDraftCoords({ lat: t.latitude, lng: t.longitude });
+                    setEditingTag(t);
+                  }}
                   onDeleted={() => {
                     setSelectedTag(null);
-                    refreshCircleTagsAndChat(activeCircleId);
+                    refreshCircleTagsAndChat(activeCircleId, null);
+                    refreshUserProfile();
                   }}
                   onUnlocked={(updated) => {
                     setSelectedTag(updated);
-                    refreshCircleTagsAndChat(activeCircleId);
+                    refreshCircleTagsAndChat(activeCircleId, updated.id);
+                    refreshUserProfile();
                   }}
                 />
               )}

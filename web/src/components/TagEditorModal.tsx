@@ -1,4 +1,4 @@
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { api } from "../api";
 import { Tag } from "../types";
 
@@ -6,37 +6,81 @@ interface VoiceRecorderButtonProps {
   onRecorded: (file: File) => void;
 }
 
+function pickSupportedAudioFormat(): { mimeType?: string; ext: string } {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+    return { ext: "webm" };
+  }
+  const candidates = [
+    { mimeType: "audio/webm;codecs=opus", ext: "webm" },
+    { mimeType: "audio/webm", ext: "webm" },
+    { mimeType: "audio/mp4", ext: "m4a" },
+    { mimeType: "audio/ogg;codecs=opus", ext: "ogg" },
+  ];
+  for (const c of candidates) {
+    if (MediaRecorder.isTypeSupported(c.mimeType)) {
+      return c;
+    }
+  }
+  return { ext: "webm" };
+}
+
 const BrowserVoiceRecorder: React.FC<VoiceRecorderButtonProps> = ({ onRecorded }) => {
   const [recording, setRecording] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
+
+  useEffect(() => {
+    return () => {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        mediaRecorderRef.current.onstop = null;
+        mediaRecorderRef.current.stop();
+      }
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    };
+  }, []);
 
   const startRecording = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mr = new MediaRecorder(stream);
+      streamRef.current = stream;
+      const chosen = pickSupportedAudioFormat();
+      const mr = chosen.mimeType
+        ? new MediaRecorder(stream, { mimeType: chosen.mimeType })
+        : new MediaRecorder(stream);
       chunksRef.current = [];
       mr.ondataavailable = (e) => {
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
       mr.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
-        const file = new File([blob], `voice-memory-${Date.now()}.webm`, {
-          type: "audio/webm",
+        const rawMime = (mr.mimeType || chosen.mimeType || "audio/webm").split(";")[0];
+        const ext =
+          rawMime.includes("mp4") || rawMime.includes("m4a")
+            ? "m4a"
+            : rawMime.includes("ogg")
+            ? "ogg"
+            : chosen.ext;
+        const blob = new Blob(chunksRef.current, { type: rawMime });
+        const file = new File([blob], `voice-memory-${Date.now()}.${ext}`, {
+          type: rawMime,
         });
         onRecorded(file);
         stream.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
       };
       mr.start();
       mediaRecorderRef.current = mr;
       setRecording(true);
-    } catch (err) {
+    } catch {
       alert("Microphone access was denied or is unavailable in this browser.");
     }
   };
 
   const stopRecording = () => {
-    mediaRecorderRef.current?.stop();
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      mediaRecorderRef.current.stop();
+    }
     setRecording(false);
   };
 
@@ -88,13 +132,18 @@ export const TagEditorModal: React.FC<TagEditorModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Sync coordinates if the user clicks a new spot on the map while the modal is open
-  React.useEffect(() => {
-    if (!editingTag) {
+  // Sync coordinates whenever the user clicks a new spot on the map while the modal is open
+  const prevCoordsRef = useRef<{ lat: number; lng: number }>(initialCoords);
+  useEffect(() => {
+    if (
+      prevCoordsRef.current.lat !== initialCoords.lat ||
+      prevCoordsRef.current.lng !== initialCoords.lng
+    ) {
+      prevCoordsRef.current = initialCoords;
       setLatitude(initialCoords.lat);
       setLongitude(initialCoords.lng);
     }
-  }, [initialCoords.lat, initialCoords.lng, editingTag]);
+  }, [initialCoords.lat, initialCoords.lng]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files) return;
@@ -132,8 +181,7 @@ export const TagEditorModal: React.FC<TagEditorModalProps> = ({
       }
 
       // Refresh full tag with uploaded media
-      const refreshedTags = await api.getTags({ circleId });
-      const updated = refreshedTags.find((t) => t.id === savedTag.id) || savedTag;
+      const updated = pendingFiles.length > 0 ? await api.getTag(savedTag.id) : savedTag;
       onSaved(updated);
     } catch (err: any) {
       setError(err.message || "Failed to save tag.");

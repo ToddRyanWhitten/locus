@@ -26,7 +26,11 @@ def admin_log_viewer(request: HttpRequest) -> HttpResponse:
     log_path = settings.LOG_FILE_PATH
     level_filter = request.GET.get("level", "").upper().strip()
     search_query = request.GET.get("q", "").strip()
-    line_limit = int(request.GET.get("limit", "250"))
+    try:
+        line_limit = int(request.GET.get("limit", "250"))
+    except (TypeError, ValueError):
+        line_limit = 250
+    line_limit = max(1, min(line_limit, 2000))
 
     if request.method == "POST" and request.POST.get("action") == "clear_logs":
         try:

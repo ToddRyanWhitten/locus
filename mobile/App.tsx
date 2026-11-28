@@ -6,6 +6,7 @@ import {
   Image,
   ImageBackground,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   SafeAreaView,
@@ -60,8 +61,32 @@ interface Tag {
   };
 }
 
+interface PickedMedia {
+  uri: string;
+  isVideo: boolean;
+  fileName: string;
+  mimeType: string;
+}
+
+function haversineMeters(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371008.8;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+}
+
 export default function App() {
   const [token, setToken] = useState<string | null>(null);
+  const [refreshToken, setRefreshToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [username, setUsername] = useState(__DEV__ ? "daughter" : "");
   const [password, setPassword] = useState(__DEV__ ? "locus123" : "");
@@ -80,6 +105,11 @@ export default function App() {
   } | null>(null);
 
   const mapRef = useRef<MapView>(null);
+  const hasCenteredMapRef = useRef(false);
+  const simulatingLocationRef = useRef(false);
+  const lastTagFetchRef = useRef<{ lat: number; lng: number; at: number } | null>(
+    null
+  );
   // Blurred snapshot of the map shown behind the recorder form (Android only).
   // On iOS, MKMapSnapshotter returns before map tiles load (a near-solid image),
   // so iOS instead blurs the live map through a transparent modal.
@@ -112,39 +142,159 @@ export default function App() {
 
   // Field Recorder Modal State
   const [showRecorderModal, setShowRecorderModal] = useState(false);
+  const [savingTag, setSavingTag] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newHint, setNewHint] = useState("");
   const [newStory, setNewStory] = useState("");
   const [newRadius, setNewRadius] = useState("75");
-  const [pickedImageUri, setPickedImageUri] = useState<string | null>(null);
+  const [pickedMedia, setPickedMedia] = useState<PickedMedia | null>(null);
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [recording, setRecording] = useState(false);
   const [recordedAudioUri, setRecordedAudioUri] = useState<string | null>(null);
   // Hook-managed player: expo-audio releases it automatically on unmount.
   const player = useAudioPlayer();
 
+  // Continuous GPS tracking so walking toward a pin updates coordinates in real time
   useEffect(() => {
-    requestLocationTracker();
+    let subscription: Location.LocationSubscription | null = null;
+    let cancelled = false;
+
+    const startTracking = async () => {
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status !== "granted" || cancelled) return;
+
+        const applyFix = (latitude: number, longitude: number) => {
+          if (cancelled || simulatingLocationRef.current) return;
+          setUserCoords({ latitude, longitude });
+          if (!hasCenteredMapRef.current) {
+            hasCenteredMapRef.current = true;
+            mapRef.current?.animateToRegion(
+              {
+                latitude,
+                longitude,
+                latitudeDelta: 0.025,
+                longitudeDelta: 0.025,
+              },
+              600
+            );
+          }
+        };
+
+        const initial = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.Balanced,
+        });
+        applyFix(initial.coords.latitude, initial.coords.longitude);
+
+        subscription = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.High,
+            timeInterval: 5000,
+            distanceInterval: 10,
+          },
+          (loc) => applyFix(loc.coords.latitude, loc.coords.longitude)
+        );
+      } catch {
+        // Fallback to demo coordinates in simulator
+      }
+    };
+
+    startTracking();
+    return () => {
+      cancelled = true;
+      subscription?.remove();
+    };
   }, []);
 
+  // Re-center map once when logged in if GPS already resolved before MapView mounted
   useEffect(() => {
-    if (token) {
+    if (token && hasCenteredMapRef.current) {
+      mapRef.current?.animateToRegion(
+        {
+          latitude: userCoords.latitude,
+          longitude: userCoords.longitude,
+          latitudeDelta: 0.025,
+          longitudeDelta: 0.025,
+        },
+        500
+      );
+    }
+  }, [token]);
+
+  // Throttle automatic nearby tag fetches by distance (>=15m) or time (>=15s)
+  useEffect(() => {
+    if (!token) return;
+    const prev = lastTagFetchRef.current;
+    const now = Date.now();
+    const movedEnough =
+      !prev ||
+      haversineMeters(
+        prev.lat,
+        prev.lng,
+        userCoords.latitude,
+        userCoords.longitude
+      ) >= 15 ||
+      now - prev.at >= 15000;
+    if (movedEnough) {
       fetchNearbyTags(userCoords.latitude, userCoords.longitude);
     }
   }, [token, userCoords.latitude, userCoords.longitude]);
 
-  const requestLocationTracker = async () => {
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== "granted") return;
-      const loc = await Location.getCurrentPositionAsync({});
-      setUserCoords({
-        latitude: loc.coords.latitude,
-        longitude: loc.coords.longitude,
-      });
-    } catch {
-      // Fallback to demo coordinates in simulator
+  const handleSignOut = () => {
+    setToken(null);
+    setRefreshToken(null);
+    setCurrentUser(null);
+    setTags([]);
+    setSelectedTag(null);
+    setDroppedPin(null);
+    lastTagFetchRef.current = null;
+    simulatingLocationRef.current = false;
+  };
+
+  const authorizedFetch = async (
+    path: string,
+    init: RequestInit = {},
+    allowRetry = true
+  ): Promise<Response> => {
+    const headers: Record<string, string> = {
+      ...(init.headers as Record<string, string>),
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
     }
+
+    const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+
+    if (res.status === 401 && allowRetry && refreshToken) {
+      try {
+        const refreshRes = await fetch(`${API_BASE}/auth/refresh/`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh: refreshToken }),
+        });
+        if (refreshRes.ok) {
+          const data = await refreshRes.json();
+          if (data.access) {
+            setToken(data.access);
+            if (data.refresh) setRefreshToken(data.refresh);
+            const retryHeaders = {
+              ...headers,
+              Authorization: `Bearer ${data.access}`,
+            };
+            return fetch(`${API_BASE}${path}`, {
+              ...init,
+              headers: retryHeaders,
+            });
+          }
+        }
+      } catch {
+        // Fall through to sign-out
+      }
+      handleSignOut();
+      Alert.alert("Session Expired", "Please sign in again.");
+    }
+
+    return res;
   };
 
   const signIn = async (u: string, p: string) => {
@@ -155,9 +305,11 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username: u, password: p }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Sign in failed");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || data.detail || "Sign in failed");
+      lastTagFetchRef.current = null;
       setToken(data.access);
+      setRefreshToken(data.refresh ?? null);
       setCurrentUser(data.user);
     } catch (err: any) {
       Alert.alert("Login Error", err.message);
@@ -168,16 +320,19 @@ export default function App() {
 
   const fetchNearbyTags = async (lat: number, lng: number) => {
     if (!token) return;
+    lastTagFetchRef.current = { lat, lng, at: Date.now() };
     try {
-      const res = await fetch(`${API_BASE}/tags/?lat=${lat}&lng=${lng}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data: Tag[] = await res.json();
-      setTags(data);
-      if (selectedTag) {
-        const refreshed = data.find((t) => t.id === selectedTag.id);
-        if (refreshed) setSelectedTag(refreshed);
+      const res = await authorizedFetch(`/tags/?lat=${lat}&lng=${lng}`);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !Array.isArray(data)) {
+        console.warn("Failed to load tags:", res.status, data);
+        return;
       }
+      setTags(data);
+      setSelectedTag((prev) => {
+        if (!prev) return null;
+        return data.find((t: Tag) => t.id === prev.id) ?? prev;
+      });
     } catch (err) {
       console.warn("Failed to load tags:", err);
     }
@@ -186,20 +341,20 @@ export default function App() {
   const handleUnlockTag = async (tag: Tag) => {
     if (!token) return;
     try {
-      const res = await fetch(`${API_BASE}/tags/${tag.id}/unlock/`, {
+      const res = await authorizedFetch(`/tags/${tag.id}/unlock/`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           latitude: userCoords.latitude,
           longitude: userCoords.longitude,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        Alert.alert("Still Locked 🔒", data.error || "Walk closer to unlock!");
+        Alert.alert(
+          "Still Locked 🔒",
+          data.error || data.detail || "Walk closer to unlock!"
+        );
         return;
       }
       Alert.alert(
@@ -215,38 +370,83 @@ export default function App() {
 
   // Field Audio Recording (expo-audio)
   const toggleVoiceRecording = async () => {
-    if (recording) {
-      await recorder.stop();
-      setRecordedAudioUri(recorder.uri);
+    try {
+      if (recording) {
+        await recorder.stop();
+        setRecordedAudioUri(recorder.uri);
+        setRecording(false);
+        await setAudioModeAsync({
+          allowsRecording: false,
+          playsInSilentMode: true,
+        });
+        return;
+      }
+      const perm = await requestRecordingPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert(
+          "Permission required",
+          "Microphone permission is needed to record audio."
+        );
+        return;
+      }
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+      });
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+      setRecording(true);
+    } catch (err: any) {
       setRecording(false);
-      return;
+      Alert.alert("Recording Error", err?.message || "Could not record audio.");
     }
-    const perm = await requestRecordingPermissionsAsync();
-    if (!perm.granted) {
-      Alert.alert("Permission required", "Microphone permission is needed to record audio.");
-      return;
+  };
+
+  const closeRecorderModal = async () => {
+    if (recording) {
+      try {
+        await recorder.stop();
+        await setAudioModeAsync({
+          allowsRecording: false,
+          playsInSilentMode: true,
+        });
+      } catch {
+        // Ignore stop error on dismiss
+      }
+      setRecording(false);
     }
-    await setAudioModeAsync({
-      allowsRecording: true,
-      playsInSilentMode: true,
-    });
-    await recorder.prepareToRecordAsync();
-    recorder.record();
-    setRecording(true);
+    setShowRecorderModal(false);
   };
 
   const playAudioUrl = async (url: string) => {
-    player.replace({ uri: url });
-    player.play();
+    try {
+      await setAudioModeAsync({
+        allowsRecording: false,
+        playsInSilentMode: true,
+      });
+      player.replace({ uri: url });
+      player.play();
+    } catch (err: any) {
+      Alert.alert("Playback Error", err?.message || "Could not play audio.");
+    }
   };
 
-  const pickPhoto = async () => {
+  const pickMedia = async () => {
     const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ["images", "videos"],
       quality: 0.85,
     });
     if (!res.canceled && res.assets.length > 0) {
-      setPickedImageUri(res.assets[0].uri);
+      const asset = res.assets[0];
+      const isVideo = asset.type === "video";
+      const fallbackName = isVideo ? "field-video.mp4" : "field-photo.jpg";
+      const fallbackMime = isVideo ? "video/mp4" : "image/jpeg";
+      setPickedMedia({
+        uri: asset.uri,
+        isVideo,
+        fileName: asset.fileName || fallbackName,
+        mimeType: asset.mimeType || fallbackMime,
+      });
     }
   };
 
@@ -255,13 +455,25 @@ export default function App() {
       Alert.alert("Missing Fields", "Please enter a title and story.");
       return;
     }
+    if (savingTag) return;
+
+    setSavingTag(true);
     try {
-      const res = await fetch(`${API_BASE}/tags/`, {
+      let audioUriToUpload = recordedAudioUri;
+      if (recording) {
+        await recorder.stop();
+        audioUriToUpload = recorder.uri ?? null;
+        setRecordedAudioUri(audioUriToUpload);
+        setRecording(false);
+        await setAudioModeAsync({
+          allowsRecording: false,
+          playsInSilentMode: true,
+        });
+      }
+
+      const res = await authorizedFetch("/tags/", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           title: newTitle.trim(),
           teaser_hint: newHint.trim(),
@@ -272,52 +484,84 @@ export default function App() {
           story_text: newStory.trim(),
         }),
       });
-      const createdTag: Tag = await res.json();
+      const createdTag = await res.json().catch(() => ({}));
+      if (!res.ok || !createdTag.id) {
+        throw new Error(
+          createdTag.error ||
+            createdTag.detail ||
+            `Could not save tag (HTTP ${res.status}).`
+        );
+      }
 
-      // Upload attached photo if selected
-      if (pickedImageUri) {
+      const uploadWarnings: string[] = [];
+
+      // Upload attached photo or video if selected
+      if (pickedMedia) {
         const form = new FormData();
         form.append("file", {
-          uri: pickedImageUri,
-          name: "field-photo.jpg",
-          type: "image/jpeg",
+          uri: pickedMedia.uri,
+          name: pickedMedia.fileName,
+          type: pickedMedia.mimeType,
         } as any);
-        form.append("media_type", "IMAGE");
+        form.append("media_type", pickedMedia.isVideo ? "VIDEO" : "IMAGE");
         form.append("caption", "Captured on location");
-        await fetch(`${API_BASE}/tags/${createdTag.id}/upload_media/`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
-          body: form,
-        });
+        const upRes = await authorizedFetch(
+          `/tags/${createdTag.id}/upload_media/`,
+          { method: "POST", body: form }
+        );
+        if (!upRes.ok) {
+          const errData = await upRes.json().catch(() => ({}));
+          uploadWarnings.push(
+            errData.error ||
+              errData.detail ||
+              `Attachment upload failed (HTTP ${upRes.status}).`
+          );
+        }
       }
 
       // Upload attached voice story if recorded
-      if (recordedAudioUri) {
+      if (audioUriToUpload) {
         const form = new FormData();
         form.append("file", {
-          uri: recordedAudioUri,
+          uri: audioUriToUpload,
           name: "field-voice.m4a",
           type: "audio/m4a",
         } as any);
         form.append("media_type", "AUDIO");
         form.append("caption", "Voice story recorded on location");
-        await fetch(`${API_BASE}/tags/${createdTag.id}/upload_media/`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
-          body: form,
-        });
+        const upRes = await authorizedFetch(
+          `/tags/${createdTag.id}/upload_media/`,
+          { method: "POST", body: form }
+        );
+        if (!upRes.ok) {
+          const errData = await upRes.json().catch(() => ({}));
+          uploadWarnings.push(
+            errData.error ||
+              errData.detail ||
+              `Voice upload failed (HTTP ${upRes.status}).`
+          );
+        }
       }
 
       setShowRecorderModal(false);
       setNewTitle("");
       setNewHint("");
       setNewStory("");
-      setPickedImageUri(null);
+      setPickedMedia(null);
       setRecordedAudioUri(null);
       setDroppedPin(null);
       fetchNearbyTags(userCoords.latitude, userCoords.longitude);
+
+      if (uploadWarnings.length > 0) {
+        Alert.alert(
+          "Tag Saved (Media Warning)",
+          `The tag was created, but an attachment could not be uploaded:\n${uploadWarnings.join("\n")}`
+        );
+      }
     } catch (err: any) {
-      Alert.alert("Error Creating Tag", err.message);
+      Alert.alert("Error Creating Tag", err?.message || "Failed to create tag.");
+    } finally {
+      setSavingTag(false);
     }
   };
 
@@ -397,7 +641,7 @@ export default function App() {
           </TouchableOpacity>
           <TouchableOpacity
             style={styles.logoutBtn}
-            onPress={() => setToken(null)}
+            onPress={handleSignOut}
           >
             <Text style={styles.logoutBtnText}>Exit</Text>
           </TouchableOpacity>
@@ -508,6 +752,20 @@ export default function App() {
                         </Text>
                       </TouchableOpacity>
                     )}
+                    {m.media_type === "VIDEO" && (
+                      <TouchableOpacity
+                        style={styles.primaryBtn}
+                        onPress={() =>
+                          Linking.openURL(m.file_url).catch(() =>
+                            Alert.alert("Playback Error", "Unable to open video URL.")
+                          )
+                        }
+                      >
+                        <Text style={styles.primaryBtnText}>
+                          🎬 Watch Video ({m.caption || "Video"})
+                        </Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
                 ))}
               </View>
@@ -531,6 +789,7 @@ export default function App() {
                       style={styles.secondaryBtn}
                       onPress={() => {
                         // Dev helper to walk directly to the tag's coordinates in emulator
+                        simulatingLocationRef.current = true;
                         setUserCoords({
                           latitude: selectedTag.latitude,
                           longitude: selectedTag.longitude,
@@ -570,6 +829,7 @@ export default function App() {
         visible={showRecorderModal}
         animationType="slide"
         transparent={Platform.OS === "ios"}
+        onRequestClose={closeRecorderModal}
       >
         <RecorderBackdrop snapshotUri={recorderBgUri}>
           <View style={styles.modalScrim}>
@@ -617,15 +877,24 @@ export default function App() {
                 />
 
                 <View style={{ flexDirection: "row", gap: 8, marginVertical: 10 }}>
-                  <TouchableOpacity style={styles.secondaryBtn} onPress={pickPhoto}>
+                  <TouchableOpacity
+                    style={styles.secondaryBtn}
+                    onPress={pickMedia}
+                    disabled={savingTag}
+                  >
                     <Text style={styles.secondaryBtnText}>
-                      {pickedImageUri ? "📷 Photo Attached" : "📷 Attach Photo"}
+                      {pickedMedia
+                        ? pickedMedia.isVideo
+                          ? "🎬 Video Attached"
+                          : "📷 Photo Attached"
+                        : "📷 Attach Photo/Video"}
                     </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
                     style={styles.secondaryBtn}
                     onPress={toggleVoiceRecording}
+                    disabled={savingTag}
                   >
                     <Text style={styles.secondaryBtnText}>
                       {recording
@@ -638,14 +907,20 @@ export default function App() {
                 </View>
 
                 <TouchableOpacity
-                  style={styles.primaryBtn}
+                  style={[styles.primaryBtn, savingTag && { opacity: 0.65 }]}
                   onPress={handleCreateFieldTag}
+                  disabled={savingTag}
                 >
-                  <Text style={styles.primaryBtnText}>💾 Save Memory Tag</Text>
+                  {savingTag ? (
+                    <ActivityIndicator color="#fff" />
+                  ) : (
+                    <Text style={styles.primaryBtnText}>💾 Save Memory Tag</Text>
+                  )}
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[styles.secondaryBtn, { flex: 0, marginTop: 10 }]}
-                  onPress={() => setShowRecorderModal(false)}
+                  onPress={closeRecorderModal}
+                  disabled={savingTag}
                 >
                   <Text style={styles.secondaryBtnText}>Cancel</Text>
                 </TouchableOpacity>

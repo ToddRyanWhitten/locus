@@ -492,3 +492,75 @@ class AuthAndConfigSecurityTests(TestCase):
         with override_settings(DEBUG=False):
             with self.assertRaises(CommandError):
                 call_command("seed_demo")
+
+
+class FunctionalBugRegressionTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.user = User.objects.create_user(
+            username="tester", password="StrongPassword!2026", is_staff=True
+        )
+        self.circle = Circle.objects.create(name="Chat Circle", created_by=self.user)
+        CircleMembership.objects.create(
+            circle=self.circle, user=self.user, role=CircleMembership.Role.ADMIN
+        )
+
+    def test_circle_messages_returns_newest_150_in_chronological_order(self):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        base_time = timezone.now() - timedelta(minutes=200)
+        # Create 160 messages with distinct timestamps; endpoint should return #10..#159 ascending
+        msgs = [
+            CircleMessage(circle=self.circle, sender=self.user, text=f"msg-{i}")
+            for i in range(160)
+        ]
+        created = CircleMessage.objects.bulk_create(msgs)
+        for i, m in enumerate(created):
+            m.created_at = base_time + timedelta(seconds=i)
+        CircleMessage.objects.bulk_update(created, ["created_at"])
+
+        self.client.force_authenticate(user=self.user)
+        res = self.client.get(f"/api/circles/{self.circle.id}/messages/")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(res.data), 150)
+        self.assertEqual(res.data[0]["text"], "msg-10")
+        self.assertEqual(res.data[-1]["text"], "msg-159")
+
+    def test_jwt_refresh_endpoint_issues_new_access_token(self):
+        login_res = self.client.post(
+            "/api/auth/login/",
+            {"username": "tester", "password": "StrongPassword!2026"},
+            format="json",
+        )
+        self.assertEqual(login_res.status_code, 200)
+        refresh_token = login_res.data["refresh"]
+
+        refresh_res = self.client.post(
+            "/api/auth/refresh/",
+            {"refresh": refresh_token},
+            format="json",
+        )
+        self.assertEqual(refresh_res.status_code, 200)
+        self.assertIn("access", refresh_res.data)
+
+        me_client = APIClient()
+        me_client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh_res.data['access']}")
+        me_res = me_client.get("/api/auth/me/")
+        self.assertEqual(me_res.status_code, 200)
+        self.assertEqual(me_res.data["username"], "tester")
+
+    def test_admin_log_viewer_handles_invalid_and_extreme_limit_param(self):
+        self.client.force_login(self.user)
+        bad_res = self.client.get("/admin/operations/logs/?limit=notanumber")
+        self.assertEqual(bad_res.status_code, 200)
+        self.assertEqual(bad_res.context["line_limit"], 250)
+
+        huge_res = self.client.get("/admin/operations/logs/?limit=999999")
+        self.assertEqual(huge_res.status_code, 200)
+        self.assertEqual(huge_res.context["line_limit"], 2000)
+
+        zero_res = self.client.get("/admin/operations/logs/?limit=-5")
+        self.assertEqual(zero_res.status_code, 200)
+        self.assertEqual(zero_res.context["line_limit"], 1)

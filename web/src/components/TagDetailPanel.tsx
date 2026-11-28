@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { Tag } from "../types";
 
@@ -17,33 +17,49 @@ export const TagDetailPanel: React.FC<TagDetailPanelProps> = ({
 }) => {
   const [simulatingWalk, setSimulatingWalk] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setStatusMsg(null);
+    setErrorMsg(null);
+  }, [tag.id]);
 
   const handleDelete = async () => {
     if (!window.confirm(`Delete tag "${tag.title}"?`)) return;
-    await api.deleteTag(tag.id);
-    onDeleted(tag.id);
+    setErrorMsg(null);
+    try {
+      await api.deleteTag(tag.id);
+      onDeleted(tag.id);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to delete tag.");
+    }
   };
 
   const handleDeleteMedia = async (mediaId: string) => {
     if (!window.confirm("Remove this media attachment?")) return;
-    await api.deleteTagMedia(tag.id, mediaId);
-    const refreshed = await api.getTags();
-    const updated = refreshed.find((t) => t.id === tag.id);
-    if (updated) onUnlocked(updated);
+    setErrorMsg(null);
+    try {
+      await api.deleteTagMedia(tag.id, mediaId);
+      const updated = await api.getTag(tag.id);
+      onUnlocked(updated);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to remove media.");
+    }
   };
 
   // Allows testing the mobile geofence unlock flow directly from your browser
   const handleSimulatePhysicalVisit = async () => {
     setSimulatingWalk(true);
     setStatusMsg(null);
+    setErrorMsg(null);
     try {
       const res = await api.unlockTagWithGps(tag.id, tag.latitude, tag.longitude);
       setStatusMsg(
         `🎉 Geofence verified (${res.distance_meters}m from pin)! This memory is now permanently unlocked on Web & Mobile.`
       );
       onUnlocked(res.tag);
-    } catch (err: any) {
-      setStatusMsg(err.message);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Unlock failed.");
     } finally {
       setSimulatingWalk(false);
     }
@@ -108,6 +124,12 @@ export const TagDetailPanel: React.FC<TagDetailPanelProps> = ({
           }}
         >
           🧭 <strong>Location Clue:</strong> {tag.teaser_hint}
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="alert-error" style={{ marginTop: 10 }}>
+          {errorMsg}
         </div>
       )}
 

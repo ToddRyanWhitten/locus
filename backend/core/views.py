@@ -299,7 +299,11 @@ class CircleViewSet(viewsets.ModelViewSet):
         """Get or post group chat messages for this Circle."""
         circle = self.get_object()
         if request.method == "GET":
-            msgs = circle.messages.select_related("sender__profile", "tag").all()[:150]
+            msgs = list(
+                circle.messages.select_related("sender__profile", "tag")
+                .order_by("-created_at", "-id")[:150]
+            )
+            msgs.reverse()
             return Response(
                 CircleMessageSerializer(msgs, many=True, context={"request": request}).data
             )
